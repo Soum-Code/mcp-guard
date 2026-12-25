@@ -8,6 +8,7 @@ import jwt
 import pytest
 from conftest import UPSTREAM_KEY, message
 
+from mcp_guard import proxy
 from mcp_guard.identity import AUDIENCE, ISSUER
 from mcp_guard.rpc import MODERN
 
@@ -396,3 +397,21 @@ async def test_no_redis_no_call(guard, monkeypatch):
     monkeypatch.setattr(guard.app.state.guard.tokens._redis, "get", down)
     assert (await guard.call(token, "read_note", {"name": "welcome"})).status_code == 503
     assert guard.calls == []
+
+
+async def test_health_reports_a_lost_dependency(guard, monkeypatch):
+    from redis.exceptions import ConnectionError
+
+    async def down(*args, **kwargs):
+        raise ConnectionError("down")
+
+    async def hang(*args, **kwargs):
+        await asyncio.sleep(60)
+
+    assert (await guard.client.get("/healthz")).status_code == 200
+    with monkeypatch.context() as patch:
+        patch.setattr(guard.app.state.guard.redis, "ping", down)
+        assert (await guard.client.get("/healthz")).status_code == 503
+    monkeypatch.setattr(proxy, "HEALTH_SECONDS", 0.1)
+    monkeypatch.setattr(type(guard.pool), "fetchval", hang)
+    assert (await guard.client.get("/healthz")).status_code == 503

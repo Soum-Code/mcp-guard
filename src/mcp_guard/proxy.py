@@ -29,13 +29,14 @@ from .upstream import OnProgress, Reply, Upstream, UpstreamError
 log = logging.getLogger(__name__)
 MAX_BODY = 1024 * 1024
 POLL_SECONDS = 0.5
+HEALTH_SECONDS = 2  # a frozen database can take longer to give up; Docker's 3 s limit covers that
 # Everything except these methods and tools/call is refused, so a new protocol feature cannot bypass policy.
 PASS_THROUGH = {"initialize", "notifications/initialized", "ping", "server/discover", "tools/list"}
 
 
 class Guard:
     def __init__(self, settings: Settings, policy: Policy, pool: asyncpg.Pool, redis: Redis, client: aiohttp.ClientSession):
-        self.settings, self.policy, self.pool = settings, policy, pool
+        self.settings, self.policy, self.pool, self.redis = settings, policy, pool, redis
         self.tokens = TokenService(redis, settings.jwt_secret, policy)
         self.audit = audit.AuditWriter(pool, settings.audit_key)
         self.blocked: set[tuple[str, str]] = set()  # copy of the changed tools: loaded at start, renewed by tools/list
@@ -316,8 +317,16 @@ def create_app(
     app = FastAPI(title="MCP-Guard", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.get("/healthz")
-    async def healthz() -> dict[str, str]:
-        return {"status": "ok"}
+    async def healthz() -> Response:
+        guard = app.state.guard
+        try:
+            async with asyncio.timeout(HEALTH_SECONDS):
+                await guard.pool.fetchval("SELECT 1")
+                await guard.redis.ping()
+        except (asyncpg.PostgresError, asyncpg.InterfaceError, RedisError, OSError) as exc:
+            log.error("health check failed: %s", type(exc).__name__)
+            return JSONResponse({"status": "unavailable"}, 503)
+        return JSONResponse({"status": "ok"})
 
     @app.post("/mcp/{server}")
     async def mcp(server: str, request: Request) -> Response:

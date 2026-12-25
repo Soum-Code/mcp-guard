@@ -1,5 +1,6 @@
 """The approver's page. Runs as its own service, on its own port, with its own password."""
 
+import asyncio
 import html
 import json
 import os
@@ -12,7 +13,7 @@ from urllib.parse import urlsplit
 
 import asyncpg
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -60,8 +61,13 @@ def create_app(settings: Settings | None = None, password: str | None = None) ->
             raise HTTPException(403, "Cross-site request refused")
 
     @app.get("/healthz")
-    async def healthz() -> dict[str, str]:
-        return {"status": "ok"}
+    async def healthz() -> Response:
+        try:
+            async with asyncio.timeout(2):
+                await app.state.pool.fetchval("SELECT 1")
+        except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError):
+            return JSONResponse({"status": "unavailable"}, 503)
+        return JSONResponse({"status": "ok"})
 
     @app.get("/", dependencies=[Depends(approver)])
     async def index() -> Response:
