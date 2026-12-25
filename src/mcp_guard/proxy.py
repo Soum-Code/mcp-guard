@@ -1,6 +1,7 @@
 """The proxy MCP clients connect to: POST /mcp/{server}."""
 
 import asyncio
+import json
 import logging
 import time
 from collections.abc import AsyncIterator
@@ -11,7 +12,7 @@ from urllib.parse import urlsplit
 import aiohttp
 import asyncpg
 from fastapi import FastAPI, Request, Response
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.trace import Span, format_trace_id
 from redis.asyncio import Redis
@@ -23,7 +24,7 @@ from .identity import Identity, InvalidToken, TokenService
 from .policy import Policy
 from .rpc import GUARD_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND, Message, RpcError, parse
 from .telemetry import propagator, tracer_provider
-from .upstream import Reply, Upstream, UpstreamError
+from .upstream import OnProgress, Reply, Upstream, UpstreamError
 
 log = logging.getLogger(__name__)
 MAX_BODY = 1024 * 1024
@@ -106,22 +107,57 @@ class Guard:
         if action != "allow":
             return _respond(message, _tool_error(message, f"Blocked by MCP-Guard: {reason}."))
 
+        if isinstance(message.params.get("_meta", {}).get("progressToken"), str | int):
+            return StreamingResponse(
+                self._stream(server, message, session_id, span, event["trace_id"], decision_hash),
+                media_type="text/event-stream",
+                headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+            )
+        return _respond(message, await self._run(server, message, session_id, span, event["trace_id"], decision_hash))
+
+    async def _run(
+        self,
+        server: str,
+        message: Message,
+        session_id: str | None,
+        span: Span,
+        trace_id: str,
+        decision_hash: str,
+        on_progress: OnProgress | None = None,
+    ) -> Reply:
+        """Forward an allowed call and record how it ended."""
         started, outcome = time.perf_counter(), "unknown"
         try:
-            reply = await self._forward(server, message, session_id)
+            reply = await self._forward(server, message, session_id, on_progress)
             result = (reply.message or {}).get("result", {})
             if result.get("resultType") == "input_required":
                 raise RpcError(502, GUARD_ERROR, "The MCP server asked for client input, which MCP-Guard does not relay", message.id)
             if reply.message is not None:
                 outcome = "error" if "error" in reply.message or result.get("isError") else "ok"
-            return _respond(message, reply)
+            return reply
         finally:
             elapsed = round((time.perf_counter() - started) * 1000, 2)
-            span.set_attribute("mcp_guard.outcome", outcome)
-            trace_id = event["trace_id"]
+            if span.is_recording():  # a streamed call outlives its span
+                span.set_attribute("mcp_guard.outcome", outcome)
             self.audit.submit(
                 {"event": "outcome", "outcome": outcome, "for": decision_hash, "trace_id": trace_id, "upstream_ms": elapsed}
             )
+
+    async def _stream(self, server: str, message: Message, *call: Any) -> AsyncIterator[str]:
+        """Send progress as it happens, then the reply. If the client leaves, the call to the server is dropped too."""
+        notes: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+        task = asyncio.create_task(self._run(server, message, *call, notes.put_nowait))
+        task.add_done_callback(lambda _: notes.put_nowait(None))
+        try:
+            while (note := await notes.get()) is not None:
+                yield _event(note)
+            try:
+                final = _checked(message, task.result())
+            except RpcError as exc:
+                final = exc.body()
+            yield _event(final)
+        finally:
+            task.cancel()
 
     async def _await_approval(
         self, server: str, identity: Identity, token: str, tool: str, arguments: dict[str, Any], request: Request
@@ -154,9 +190,11 @@ class Guard:
         span.set_attribute("mcp_guard.audit_hash", value)
         return value
 
-    async def _forward(self, server: str, message: Message, session_id: str | None) -> Reply:
+    async def _forward(
+        self, server: str, message: Message, session_id: str | None, on_progress: OnProgress | None = None
+    ) -> Reply:
         try:
-            return await self.upstreams[server].send(message, session_id)
+            return await self.upstreams[server].send(message, session_id, on_progress)
         except UpstreamError as exc:
             log.warning("upstream %s failed: %s", server, exc)
             raise RpcError(502, GUARD_ERROR, "The MCP server did not give a usable reply; the outcome is unknown", message.id) from exc
@@ -225,10 +263,18 @@ def _respond(message: Message, reply: Reply) -> Response:
     headers = {"Mcp-Session-Id": reply.session_id} if reply.session_id and not message.modern else None
     if message.id is None:
         return Response(status_code=202 if reply.status < 400 else reply.status, headers=headers)
+    return JSONResponse(_checked(message, reply), reply.status, headers)
+
+
+def _checked(message: Message, reply: Reply) -> dict[str, Any]:
     if reply.message is None:
         status = reply.status if reply.status >= 400 else 502
         raise RpcError(status, GUARD_ERROR, "The MCP server returned no reply", message.id)
-    return JSONResponse(reply.message, reply.status, headers)
+    return reply.message
+
+
+def _event(message: dict[str, Any]) -> str:
+    return f"data: {json.dumps(message)}\n\n"
 
 
 def _foreign_origin(request: Request) -> bool:

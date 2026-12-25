@@ -2,7 +2,7 @@
 
 import json
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -11,6 +11,7 @@ import aiohttp
 from .policy import Server
 from .rpc import Message, encode_header
 
+OnProgress = Callable[[dict[str, Any]], None]
 MAX_RESPONSE = 10 * 1024 * 1024
 META_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
 
@@ -37,7 +38,7 @@ class Upstream:
                 raise ValueError(f"{server.auth.env} must hold the upstream key (at least 8 characters)")
             self._auth = {server.auth.header: server.auth.prefix + self._secret}
 
-    async def send(self, message: Message, session_id: str | None) -> Reply:
+    async def send(self, message: Message, session_id: str | None, on_progress: OnProgress | None = None) -> Reply:
         # Headers are built from scratch: nothing the client sent, such as its own token, is passed along.
         headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
         headers |= message.param_headers
@@ -59,7 +60,7 @@ class Upstream:
             ) as response:
                 if 300 <= response.status < 400:
                     raise UpstreamError("unexpected redirect")
-                reply = None if message.id is None else await _read(response, message.id)
+                reply = None if message.id is None else await self._read(response, message, on_progress)
                 session_id = response.headers.get("mcp-session-id")
                 if session_id and self._secret and self._secret in session_id:
                     raise UpstreamError("credential in session ID")
@@ -74,6 +75,30 @@ class Upstream:
         return json.loads(json.dumps(reply, allow_nan=False).replace(json.dumps(self._secret)[1:-1], "[REDACTED]"))
 
 
+    async def _read(
+        self, response: aiohttp.ClientResponse, message: Message, on_progress: OnProgress | None
+    ) -> dict[str, Any] | None:
+        """Return the reply to our request, from plain JSON or from an event stream. None if there is none."""
+        if response.headers.get("content-type", "").startswith("text/event-stream"):
+            async for data in _events(response):
+                if on_progress and (note := _progress(data, message)):
+                    on_progress(self._redact(note))
+                elif found := _reply(data, message.id):
+                    return found
+            return None
+        raw = bytearray()
+        async for chunk in response.content.iter_any():
+            raw += chunk
+            if len(raw) > MAX_RESPONSE:
+                raise ValueError("response too large")
+        try:
+            return _reply(bytes(raw), message.id)
+        except ValueError:
+            if response.ok:
+                raise
+            return None  # an error page: its status is enough
+
+
 def _outgoing(message: Message) -> dict[str, Any]:
     """Keep only what was checked, and advertise no client features: the proxy does not relay prompts to users."""
     params = dict(message.params)
@@ -86,27 +111,6 @@ def _outgoing(message: Message) -> dict[str, Any]:
     return params
 
 
-async def _read(response: aiohttp.ClientResponse, request_id: str | int) -> dict[str, Any] | None:
-    """Return the reply to our request, from plain JSON or from an event stream. None if there is none."""
-    if response.headers.get("content-type", "").startswith("text/event-stream"):
-        async for data in _events(response):
-            found = _reply(data, request_id)
-            if found:
-                return found
-        return None
-    raw = bytearray()
-    async for chunk in response.content.iter_any():
-        raw += chunk
-        if len(raw) > MAX_RESPONSE:
-            raise ValueError("response too large")
-    try:
-        return _reply(bytes(raw), request_id)
-    except ValueError:
-        if response.ok:
-            raise
-        return None  # an error page: its status is enough
-
-
 def _reply(raw: bytes, request_id: str | int) -> dict[str, Any] | None:
     message = json.loads(raw)
     if not isinstance(message, dict) or "method" in message or message.get("id") not in (request_id, None):
@@ -116,6 +120,17 @@ def _reply(raw: bytes, request_id: str | int) -> dict[str, Any] | None:
     if isinstance(message.get("error"), dict):
         return {"jsonrpc": "2.0", "id": request_id, "error": message["error"]}
     return None
+
+
+def _progress(raw: bytes, message: Message) -> dict[str, Any] | None:
+    """A progress note about this very call. Every other server-sent notification or request is dropped."""
+    note = json.loads(raw)
+    if not isinstance(note, dict) or note.get("method") != "notifications/progress" or "id" in note:
+        return None
+    params = note.get("params")
+    if not isinstance(params, dict) or params.get("progressToken") != message.params["_meta"]["progressToken"]:
+        return None
+    return {"jsonrpc": "2.0", "method": "notifications/progress", "params": params}
 
 
 async def _events(response: aiohttp.ClientResponse) -> AsyncIterator[bytes]:

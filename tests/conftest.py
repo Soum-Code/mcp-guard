@@ -36,9 +36,9 @@ def anyio_backend() -> str:
 
 
 @asynccontextmanager
-async def serve(app: Any):
+async def serve(app: Any, lifespan: str = "auto"):
     """Run an ASGI app on a free local port and yield its base URL."""
-    server = uvicorn.Server(uvicorn.Config(app, port=0, log_level="warning", access_log=False))
+    server = uvicorn.Server(uvicorn.Config(app, port=0, lifespan=lifespan, log_level="warning", access_log=False))
     task = asyncio.create_task(server.serve())
     while not server.started:
         await asyncio.sleep(0.01)

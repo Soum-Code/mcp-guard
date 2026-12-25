@@ -121,8 +121,8 @@ Traces are OpenTelemetry spans, printed as JSON by `docker compose logs proxy`. 
 - The upstream key is removed from replies if it appears as text, not if the server encodes it, for example as base64.
 - Protocols 2026-07-28, 2025-11-25 and 2025-06-18 over Streamable HTTP. The proxy does not translate between them, so
   the client and the server need one in common. No stdio servers.
-- Only tools are proxied. Resources, prompts, subscriptions, tasks, progress messages and server questions to the user
-  are refused or dropped.
+- Only tools are proxied. Resources, prompts, subscriptions, tasks and server questions to the user are refused or dropped.
+  Progress messages are passed on when the client asks for them.
 - Local use is plain HTTP on 127.0.0.1. Put TLS in front before exposing it to a network.
 - Restarting Redis ends every token. This is deliberate.
 
