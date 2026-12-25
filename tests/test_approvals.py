@@ -116,6 +116,30 @@ async def test_token_revoked_while_waiting(guard):
     assert guard.calls == []
 
 
+async def test_one_agent_cannot_flood_the_approver(guard):
+    guard.app.state.guard.settings = guard.settings.model_copy(update={"approval_max_pending": 3})
+    token = await guard.token()
+    calls = [guard.call(token, "transfer_funds", {"to": "bob", "amount": n}) for n in range(1, 21)]
+    responses = await asyncio.gather(*calls)
+    assert sum("already waiting" in response.text for response in responses) == 17
+    assert len(await approvals.pending(guard.pool)) == 3
+    kept = next(n for n, response in enumerate(responses, 1) if waiting(response))
+    assert waiting(await guard.call(token, "transfer_funds", {"to": "bob", "amount": kept}))  # its retry still works
+    assert guard.calls == []
+
+
+async def test_arguments_are_cleared_once_decided_or_expired(guard):
+    token = await guard.token()
+    await guard.call(token, "transfer_funds", PAY)
+    await approve(guard)
+    await guard.call(token, "delete_note", {"name": "old"})
+    await guard.owner.execute("UPDATE approvals SET expires_at = now() - interval '1 second' WHERE status = 'pending'")
+    await guard.call(token, "delete_note", {"name": "new"})
+    rows = await guard.owner.fetch("SELECT arguments FROM approvals WHERE arguments <> ''")
+    assert [row["arguments"] for row in rows] == ['{"name":"new"}']
+    assert "sent 50 to bob" in (await guard.call(token, "transfer_funds", PAY)).text  # clearing does not break the approval
+
+
 PASSWORD = "test-admin-password-123"
 
 

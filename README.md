@@ -41,7 +41,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\token.ps1 operator
 
 Point the client at `http://127.0.0.1:8080/mcp/demo` with the header `Authorization: Bearer <token>`.
 
-For Google Antigravity, `-Antigravity` writes the entry to `.agents\mcp_config.json` in the workspace you name. Its
+Google Antigravity 1.6.4 (CLI) connects with protocol 2026-07-28. For it, `-Antigravity` writes the entry to `.agents\mcp_config.json` in the workspace you name. Its
 headers are fixed text, so run this again when the token expires:
 
 ```powershell
@@ -77,14 +77,29 @@ A call that needs approval is held for up to 20 seconds, then answered with "inp
 "waiting" tool error (older protocols). Decide at <http://127.0.0.1:8081> with user `admin` and `GUARD_ADMIN_PASSWORD`
 from `.env`. The client gets the result by repeating the identical call.
 
+An agent can have 20 calls waiting at most; more are refused, so it cannot bury the approver.
+
 One approval covers one agent, server, tool, exact arguments and policy version. It works once, within 10 minutes. It is
 spent before the call is forwarded, so if the server then fails, the outcome is unknown and a new approval is needed.
+
+## Changed tools
+
+The proxy remembers each tool's definition the first time it is listed. If the server later changes it, the tool is
+hidden and its calls are refused, because a new description can carry instructions for the agent. Compare the change
+at the server, then accept it. It works again after the client next lists its tools:
+
+```powershell
+docker compose exec admin mcp-guard accept-tool SERVER TOOL
+```
+
+A change is noticed when a client lists the tools, not before. The first definition seen is trusted.
 
 ## Audit
 
 Each decision is committed to PostgreSQL before the call is forwarded. If that write fails, the call is refused. Rows
 form an HMAC hash chain, and the application's database role cannot update or delete them. Arguments are stored as a
-hash; approval requests keep the full arguments in the `approvals` table so that a person can read them.
+hash. The `approvals` table keeps the full arguments while a person needs to read them, then clears them once decided.
+Those of an expired request are cleared when the next approval is requested.
 
 ```powershell
 docker compose exec admin mcp-guard verify-audit

@@ -17,7 +17,7 @@ from opentelemetry.trace import Span, format_trace_id
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
-from . import approvals, audit
+from . import approvals, audit, pins
 from .config import Settings
 from .identity import Identity, InvalidToken, TokenService
 from .policy import Policy
@@ -37,6 +37,7 @@ class Guard:
         self.settings, self.policy, self.pool = settings, policy, pool
         self.tokens = TokenService(redis, settings.jwt_secret, policy)
         self.audit = audit.AuditWriter(pool, settings.audit_key)
+        self.blocked: set[tuple[str, str]] = set()  # copy of the changed tools: loaded at start, renewed by tools/list
         self.upstreams = {name: Upstream(server, client) for name, server in policy.servers.items()}
 
     async def handle(self, server: str, request: Request, span: Span) -> Response:
@@ -58,12 +59,15 @@ class Guard:
             await self._record(span, event | {"decision": "deny", "reason": f"request: {exc}"})
             raise
         event |= {"method": message.method[:200], "protocol": message.version}
+        span.set_attribute("mcp_guard.method", event["method"])
+        # An older client names its version in the body of initialize, before it can send the header.
+        span.set_attribute("mcp_guard.protocol", str(message.version or message.params.get("protocolVersion"))[:40])
         session_id = request.headers.get("mcp-session-id")
         if message.method == "tools/call" and message.id is not None:
             return await self._call(server, identity, token, message, session_id, request, span, event)
         if message.method in PASS_THROUGH:
             reply = await self._forward(server, message, session_id)
-            return _respond(message, self._filter(server, identity, message, reply))
+            return _respond(message, await self._filter(server, identity, message, reply, event))
         await self._record(span, event | {"decision": "deny", "reason": "method not permitted"})
         raise RpcError(404 if message.modern else 200, METHOD_NOT_FOUND, "Method not permitted by MCP-Guard", message.id)
 
@@ -82,6 +86,8 @@ class Guard:
         event |= {"tool": tool[:200], "args_sha256": audit.digest(arguments)}
         decision = self.policy.decide(server, tool, arguments, set(identity.scopes))
         action, reason = decision.action, decision.reason
+        if action != "deny" and (server, tool) in self.blocked:
+            action, reason = "deny", "the server changed this tool's definition"
         if action == "approve":
             try:
                 action, approval_id = await self._await_approval(server, identity, token, tool, arguments, request)
@@ -90,6 +96,8 @@ class Guard:
                 raise
             event["approval_id"] = approval_id
             reason = f"approval {action}"
+            if action == "full":
+                action, reason = "deny", "too many calls are already waiting for approval"
 
         # The decision is durable before anything is forwarded. If this write fails, the call is refused.
         decision_hash = await self._record(span, event | {"decision": action, "reason": reason})
@@ -118,10 +126,12 @@ class Guard:
     async def _await_approval(
         self, server: str, identity: Identity, token: str, tool: str, arguments: dict[str, Any], request: Request
     ) -> tuple[str, str]:
-        """Hold the call briefly while a person decides. Returns (allow | deny | pending, approval ID)."""
+        """Hold the call briefly while a person decides. Returns (allow | deny | pending | full, approval ID)."""
         digest = approvals.call_digest(identity.agent, server, tool, arguments, self.policy.sha256)
         ttl = self.settings.approval_ttl_seconds
-        await approvals.request(self.pool, digest, identity.agent, server, tool, arguments, ttl)
+        limit = self.settings.approval_max_pending
+        if not await approvals.request(self.pool, digest, identity.agent, server, tool, arguments, ttl, limit):
+            return "full", ""
         deadline = time.monotonic() + self.settings.approval_wait_seconds
         while True:
             approval_id, status = await approvals.status(self.pool, digest)
@@ -151,7 +161,7 @@ class Guard:
             log.warning("upstream %s failed: %s", server, exc)
             raise RpcError(502, GUARD_ERROR, "The MCP server did not give a usable reply; the outcome is unknown", message.id) from exc
 
-    def _filter(self, server: str, identity: Identity, message: Message, reply: Reply) -> Reply:
+    async def _filter(self, server: str, identity: Identity, message: Message, reply: Reply, event: dict[str, Any]) -> Reply:
         """Show only tools this agent may use, and only the features the proxy lets through."""
         result = (reply.message or {}).get("result")
         if result is None:
@@ -159,13 +169,17 @@ class Guard:
         if message.method == "tools/list":
             tools = result.get("tools") if isinstance(result.get("tools"), list) else []
             scopes = set(identity.scopes)
-            result["tools"] = [
+            tools = [
                 tool
                 for tool in tools
                 if isinstance(tool, dict)
                 and isinstance(tool.get("name"), str)
                 and self.policy.visible(server, tool["name"], scopes)
             ]
+            for name in await pins.see(self.pool, server, tools):
+                self.audit.submit(event | {"event": "tool", "decision": "blocked", "tool": name, "reason": "definition changed"})
+            self.blocked = await pins.changed(self.pool)
+            result["tools"] = [tool for tool in tools if (server, tool["name"]) not in self.blocked]
         if message.method in ("initialize", "server/discover"):
             result["capabilities"] = {"tools": {}}
         if "cacheScope" in result:
@@ -246,6 +260,7 @@ def create_app(
             aiohttp.ClientSession(timeout=timeout, cookie_jar=aiohttp.DummyCookieJar()) as client,
         ):
             app.state.guard = Guard(settings, policy, pool, redis, client)
+            app.state.guard.blocked = await pins.changed(pool)
             yield
             await app.state.guard.audit.close()
         provider.force_flush()

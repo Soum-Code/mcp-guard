@@ -15,9 +15,8 @@ _REQUEST = """
 INSERT INTO approvals(id, digest, agent, server, tool, arguments, expires_at)
 VALUES($1, $2, $3, $4, $5, $6, now() + make_interval(secs => $7))
 ON CONFLICT (digest) WHERE status <> 'consumed' DO UPDATE
-SET id = EXCLUDED.id, status = 'pending', created_at = now(), expires_at = EXCLUDED.expires_at
+SET id = EXCLUDED.id, status = 'pending', arguments = EXCLUDED.arguments, created_at = now(), expires_at = EXCLUDED.expires_at
 WHERE approvals.expires_at <= now()
-RETURNING id
 """
 
 
@@ -26,11 +25,21 @@ def call_digest(agent: str, server: str, tool: str, arguments: dict[str, Any], p
 
 
 async def request(
-    pool: asyncpg.Pool, digest: str, agent: str, server: str, tool: str, arguments: dict[str, Any], ttl: int
-) -> None:
-    """Open an approval for this call unless a live one exists."""
-    args = audit.canonical(arguments)
-    await pool.fetchval(_REQUEST, uuid.uuid4(), digest, agent, server, tool, args, ttl)
+    pool: asyncpg.Pool, digest: str, agent: str, server: str, tool: str, arguments: dict[str, Any], ttl: int, limit: int
+) -> bool:
+    """Open an approval for this call unless a live one exists. False if the agent has too many waiting already."""
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.execute("SELECT pg_advisory_xact_lock(hashtext($1))", agent)  # so parallel calls cannot pass the limit
+        await conn.execute("UPDATE approvals SET arguments = '' WHERE arguments <> '' AND expires_at <= now()")
+        live = """SELECT count(*) FILTER (WHERE digest = $2) AS same, count(*) FILTER (WHERE status = 'pending') AS waiting
+                  FROM approvals WHERE agent = $1 AND status <> 'consumed' AND expires_at > now()"""
+        row = await conn.fetchrow(live, agent, digest)
+        if not row["same"]:
+            if row["waiting"] >= limit:
+                return False
+            args = audit.canonical(arguments)
+            await conn.execute(_REQUEST, uuid.uuid4(), digest, agent, server, tool, args, ttl)
+    return True
 
 
 async def status(pool: asyncpg.Pool, digest: str) -> tuple[str, str]:
@@ -66,7 +75,7 @@ async def decide(pool: asyncpg.Pool, audit_key: str, approval_id: uuid.UUID, app
     verdict = "approved" if approve else "denied"
     async with pool.acquire() as conn, conn.transaction():
         row = await conn.fetchrow(
-            """UPDATE approvals SET status = $2
+            """UPDATE approvals SET status = $2, arguments = ''
                WHERE id = $1 AND status = 'pending' AND expires_at > now()
                RETURNING agent, server, tool, digest""",
             approval_id,

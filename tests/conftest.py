@@ -113,7 +113,7 @@ def settings() -> Settings:
 async def guard(anyio_backend: str, settings: Settings, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("DEMO_UPSTREAM_KEY", UPSTREAM_KEY)
     owner = await asyncpg.connect(os.environ["GUARD_TEST_OWNER_URL"])
-    await owner.execute("TRUNCATE audit_log, approvals")
+    await owner.execute("TRUNCATE audit_log, approvals, tool_pins")
     mock = mock_server.create_app(UPSTREAM_KEY)
     spans = InMemorySpanExporter()
     provider = TracerProvider()
