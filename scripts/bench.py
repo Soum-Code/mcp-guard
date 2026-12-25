@@ -10,7 +10,7 @@ import os
 import sys
 import time
 
-import httpx
+import aiohttp
 from redis.asyncio import Redis
 
 from mcp_guard.config import Settings
@@ -29,16 +29,17 @@ def percentile(values: list[float], share: float) -> float:
     return sorted(values)[int(len(values) * share)]
 
 
-async def timed(client: httpx.AsyncClient, url: str, credential: str) -> float:
+async def timed(client: aiohttp.ClientSession, url: str, credential: str) -> float:
     started = time.perf_counter()
-    response = await client.post(url, content=BODY, headers=HEADERS | {"Authorization": f"Bearer {credential}"})
+    async with client.post(url, data=BODY, headers=HEADERS | {"Authorization": f"Bearer {credential}"}) as response:
+        raw = await response.read()
     elapsed = (time.perf_counter() - started) * 1000
-    if response.status_code != 200 or response.json()["result"]["isError"]:
-        sys.exit(f"unexpected reply from {url}: {response.text[:300]}")
+    if response.status != 200 or json.loads(raw)["result"]["isError"]:
+        sys.exit(f"unexpected reply from {url}: {raw[:300]!r}")
     return elapsed
 
 
-async def run(client: httpx.AsyncClient, token: str, workers: int, calls: int) -> float:
+async def run(client: aiohttp.ClientSession, token: str, workers: int, calls: int) -> float:
     direct: list[float] = []
     proxied: list[float] = []
 
@@ -56,7 +57,7 @@ async def run(client: httpx.AsyncClient, token: str, workers: int, calls: int) -
 
 async def main() -> None:
     settings = Settings.from_env()
-    async with Redis.from_url(settings.redis_url, decode_responses=True) as redis, httpx.AsyncClient(timeout=30) as client:
+    async with Redis.from_url(settings.redis_url, decode_responses=True) as redis, aiohttp.ClientSession() as client:
         policy = Policy.load(settings.policy_file)
         token, _ = await TokenService(redis, settings.jwt_secret, policy).issue("operator", ttl_seconds=600)
         for _ in range(200):
