@@ -25,7 +25,9 @@ CREATE TABLE tool_pins (
     server  text NOT NULL,
     tool    text NOT NULL,
     sha256  text NOT NULL,
+    definition text NOT NULL,     -- the trusted definition, for the operator to compare
     changed text,                 -- hash of the newest differing definition, if any
+    changed_definition text,
     PRIMARY KEY (server, tool)
 );
 

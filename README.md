@@ -85,12 +85,14 @@ spent before the call is forwarded, so if the server then fails, the outcome is 
 ## Changed tools
 
 The proxy remembers each tool's definition the first time it is listed. If the server later changes it, the tool is
-hidden and its calls are refused, because a new description can carry instructions for the agent. Compare the change
-at the server, then accept it. It works again after the client next lists its tools:
+hidden and its calls are refused, because a new description can carry instructions for the agent. This shows the
+trusted and the changed definition, and the exact command that accepts what you just read:
 
 ```powershell
 docker compose exec admin mcp-guard accept-tool SERVER TOOL
 ```
+
+The tool works again after the client next lists its tools.
 
 A change is noticed when a client lists the tools, not before. The first definition seen is trusted.
 
@@ -123,6 +125,8 @@ Traces are OpenTelemetry spans, printed as JSON by `docker compose logs proxy`. 
   the client and the server need one in common. No stdio servers.
 - Only tools are proxied. Resources, prompts, subscriptions, tasks and server questions to the user are refused or dropped.
   Progress messages are passed on when the client asks for them.
+- Only the protocol's own `_meta` fields and trace context are passed on with a tool call. Other metadata is dropped,
+  because neither the policy nor the approver sees it.
 - A tool call may take 60 seconds. If the client asked for progress messages, only 60 seconds of silence ends it.
 - The proxy is one process. On a Ryzen 7 8840HS it added 5.4 ms at p95 with one client, and 15.8 ms with ten clients
   calling without pause. Do not add uvicorn workers: the list of changed tools is kept in memory per process.

@@ -13,6 +13,8 @@ from .rpc import Message, encode_header
 
 OnProgress = Callable[[dict[str, Any]], None]
 MAX_RESPONSE = 10 * 1024 * 1024
+META_PREFIX = "io.modelcontextprotocol/"
+META_PLAIN = {"progressToken", "traceparent", "tracestate", "baggage"}
 META_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
 
 
@@ -106,6 +108,9 @@ def _outgoing(message: Message) -> dict[str, Any]:
     params = dict(message.params)
     if message.method == "tools/call":
         params = {key: params[key] for key in ("name", "arguments", "_meta") if key in params}
+        if "_meta" in params:  # other metadata was seen by neither the policy nor the approver
+            meta = params["_meta"].items()
+            params["_meta"] = {key: value for key, value in meta if key.startswith(META_PREFIX) or key in META_PLAIN}
     if message.method == "initialize":
         params["capabilities"] = {}
     if META_CAPABILITIES in params.get("_meta", {}):

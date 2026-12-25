@@ -26,14 +26,22 @@ async def _run(args: argparse.Namespace) -> int:
             print(f"OK: {rows} rows, head {head}")
             return 0
         if args.command == "accept-tool":
-            async with conn.transaction():
-                accepted = await pins.accept(conn, args.server, args.tool)
-                if accepted is None:
+            if args.sha256 is None:
+                found = await pins.compare(conn, args.server, args.tool)
+                if found is None:
                     print("FAILED: that tool is not blocked", file=sys.stderr)
                     return 1
-                event = {"event": "tool", "decision": "accepted", "server": args.server, "tool": args.tool, "sha256": accepted}
+                # Printed as stored: escaped ASCII, so look-alike or control characters stay visible.
+                print(f"trusted: {found['definition']}\n\nchanged: {found['changed_definition']}\n")
+                print(f"To trust the changed one, run this again with: --sha256 {found['changed']}")
+                return 0
+            async with conn.transaction():
+                if not await pins.accept(conn, args.server, args.tool, args.sha256):
+                    print("FAILED: that is not the tool's newest changed definition; look at it again", file=sys.stderr)
+                    return 1
+                event = {"event": "tool", "decision": "accepted", "server": args.server, "tool": args.tool, "sha256": args.sha256}
                 await audit.append(conn, settings.audit_key, [event])
-            print(f"accepted definition {accepted}")
+            print("accepted")
             return 0
         async with Redis.from_url(settings.redis_url, decode_responses=True) as redis:
             tokens = TokenService(redis, settings.jwt_secret, Policy.load(settings.policy_file))
@@ -67,9 +75,10 @@ def main() -> None:
     token.add_argument("--scope", action="append", default=[], help="narrow the token; repeatable")
     token.add_argument("--minutes", type=int, help="lifetime; defaults to the agent's maximum")
     commands.add_parser("revoke", help="revoke a token now").add_argument("jti")
-    accept = commands.add_parser("accept-tool", help="trust the new definition of a tool that was blocked for changing")
+    accept = commands.add_parser("accept-tool", help="show, then trust, the new definition of a blocked tool")
     accept.add_argument("server")
     accept.add_argument("tool")
+    accept.add_argument("--sha256", help="accept the definition with this hash, as shown without this option")
     check = commands.add_parser("verify-audit", help="check the audit hash chain")
     check.add_argument("--expect", help="a hash seen earlier that must still be in the chain")
     sys.exit(asyncio.run(_run(parser.parse_args())))
