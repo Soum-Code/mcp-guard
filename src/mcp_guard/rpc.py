@@ -114,13 +114,15 @@ def _check_param_headers(headers: Mapping[str, str], arguments: Any, request_id:
 
 
 def _leaves(value: Any) -> Iterator[str]:
-    if isinstance(value, dict):
-        for item in value.values():
-            yield from _leaves(item)
-    elif isinstance(value, bool):
-        yield "true" if value else "false"
-    elif isinstance(value, str | int):
-        yield str(value)
+    waiting = [value]  # not recursive, so deep nesting cannot overflow the stack
+    while waiting:
+        value = waiting.pop()
+        if isinstance(value, dict):
+            waiting.extend(value.values())
+        elif isinstance(value, bool):
+            yield "true" if value else "false"
+        elif isinstance(value, str | int):
+            yield str(value)
 
 
 def _decode(value: str) -> str | None:

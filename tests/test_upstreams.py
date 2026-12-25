@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+import time
 
+import aiohttp
 import httpx2
 import pytest
 from conftest import UPSTREAM_KEY, message, serve
@@ -13,6 +15,8 @@ from mcp.server.mcpserver import Context
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
+
+from mcp_guard.upstream import _events
 
 pytestmark = pytest.mark.anyio
 
@@ -165,3 +169,43 @@ async def test_leaving_client_stops_the_call(guard):
         async with asyncio.timeout(5):
             await stopped.wait()
     assert [record["outcome"] for record in await guard.records("outcome")] == ["unknown"]
+
+
+async def test_working_tool_outlives_the_timeout_but_a_silent_one_does_not(guard):
+    guard.app.state.guard.upstreams["demo"]._client._timeout = aiohttp.ClientTimeout(total=0.6)
+
+    def upstream(pause: float):
+        async def stream():
+            for _ in range(5):
+                await asyncio.sleep(pause)
+                yield _sse(_note("mine", "working"))
+            yield _sse({"jsonrpc": "2.0", "id": 1, "result": {"content": []}})
+
+        async def answer(request):
+            return StreamingResponse(stream(), media_type="text/event-stream")
+
+        return Starlette(routes=[Route("/mcp", answer, methods=["POST"])])
+
+    for pause, expected in ((0.3, "result"), (1.0, "error")):
+        async with serve(upstream(pause)) as url:
+            use_upstream(guard, url)
+            body, headers = message("tools/call", {"name": "read_note", "arguments": {"name": "x"}})
+            body["params"]["_meta"]["progressToken"] = "mine"
+            response = await guard.post(await guard.token(), json.dumps(body), headers)
+        assert expected in json.loads(response.text.strip().splitlines()[-1][6:])
+
+
+async def test_large_event_in_small_chunks_does_not_stall_the_proxy():
+    class Response:
+        class content:
+            @staticmethod
+            async def iter_any():
+                yield b"data: "
+                for _ in range(8 * 1024):
+                    yield b"x" * 1024
+                yield b"\r\n\r\nda"
+                yield b"ta: next\n\n"
+
+    started = time.perf_counter()
+    assert [len(event) async for event in _events(Response)] == [8 * 1024 * 1024, 4]
+    assert time.perf_counter() - started < 2  # rescanning the line for every chunk took most of a minute

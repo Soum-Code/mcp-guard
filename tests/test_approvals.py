@@ -140,6 +140,17 @@ async def test_arguments_are_cleared_once_decided_or_expired(guard):
     assert "sent 50 to bob" in (await guard.call(token, "transfer_funds", PAY)).text  # clearing does not break the approval
 
 
+async def test_tool_that_changes_while_its_call_waits(guard):
+    guard.app.state.guard.settings = guard.settings.model_copy(update={"approval_wait_seconds": 10})
+    call = asyncio.create_task(guard.call(await guard.token(), "transfer_funds", PAY))
+    while not await approvals.pending(guard.pool):
+        await asyncio.sleep(0.05)
+    guard.app.state.guard.blocked = {("demo", "transfer_funds")}  # what a tools/list by another client would do
+    await approve(guard)
+    assert "changed this tool" in (await call).text
+    assert guard.calls == []
+
+
 PASSWORD = "test-admin-password-123"
 
 

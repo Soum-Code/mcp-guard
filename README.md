@@ -123,6 +123,7 @@ Traces are OpenTelemetry spans, printed as JSON by `docker compose logs proxy`. 
   the client and the server need one in common. No stdio servers.
 - Only tools are proxied. Resources, prompts, subscriptions, tasks and server questions to the user are refused or dropped.
   Progress messages are passed on when the client asks for them.
+- A tool call may take 60 seconds. If the client asked for progress messages, only 60 seconds of silence ends it.
 - The proxy is one process. On a Ryzen 7 8840HS it added 5.4 ms at p95 with one client, and 15.8 ms with ten clients
   calling without pause. Do not add uvicorn workers: the list of changed tools is kept in memory per process.
 - Local use is plain HTTP on 127.0.0.1. Put TLS in front before exposing it to a network.

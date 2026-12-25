@@ -99,6 +99,8 @@ class Guard:
             reason = f"approval {action}"
             if action == "full":
                 action, reason = "deny", "too many calls are already waiting for approval"
+            if action == "allow" and (server, tool) in self.blocked:
+                action, reason = "deny", "the server changed this tool's definition while the call waited"
 
         # The decision is durable before anything is forwarded. If this write fails, the call is refused.
         decision_hash = await self._record(span, event | {"decision": action, "reason": reason})

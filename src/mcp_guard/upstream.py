@@ -54,9 +54,12 @@ class Upstream:
         body: dict[str, Any] = {"jsonrpc": "2.0", "method": message.method, "params": _outgoing(message)}
         if message.id is not None:
             body["id"] = message.id
+        timeout = self._client.timeout
+        if on_progress:  # a tool that keeps reporting may run on; only silence ends it
+            timeout = aiohttp.ClientTimeout(total=None, sock_connect=timeout.sock_connect, sock_read=timeout.total)
         try:
             async with self._client.post(
-                self._url, headers=headers, data=json.dumps(body).encode(), allow_redirects=False
+                self._url, headers=headers, data=json.dumps(body).encode(), allow_redirects=False, timeout=timeout
             ) as response:
                 if 300 <= response.status < 400:
                     raise UpstreamError("unexpected redirect")
@@ -73,7 +76,6 @@ class Upstream:
         if reply is None or not self._secret:
             return reply
         return json.loads(json.dumps(reply, allow_nan=False).replace(json.dumps(self._secret)[1:-1], "[REDACTED]"))
-
 
     async def _read(
         self, response: aiohttp.ClientResponse, message: Message, on_progress: OnProgress | None
@@ -135,14 +137,17 @@ def _progress(raw: bytes, message: Message) -> dict[str, Any] | None:
 
 async def _events(response: aiohttp.ClientResponse) -> AsyncIterator[bytes]:
     """Yield the data of each server-sent event. Splits on newlines only, as U+2028 is legal inside JSON."""
-    buffer, data, total = b"", [], 0
+    buffer, data, total = bytearray(), [], 0
     async for chunk in response.content.iter_any():
         total += len(chunk)
         if total > MAX_RESPONSE:
             raise ValueError("response too large")
-        *lines, buffer = (buffer + chunk).split(b"\n")
+        buffer += chunk
+        if b"\n" not in chunk:  # do not rescan a long line for every chunk of it
+            continue
+        *lines, buffer = buffer.split(b"\n")
         for line in lines:
-            line = line.rstrip(b"\r")
+            line = bytes(line).rstrip(b"\r")
             if line.startswith(b"data:"):
                 data.append(line[5:].removeprefix(b" "))
             elif not line and data:

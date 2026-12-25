@@ -14,8 +14,13 @@ RETURNING tool, sha256, changed
 
 async def see(pool: asyncpg.Pool, server: str, tools: list[dict]) -> list[str]:
     """Pin new definitions and flag changed ones. Returns the tools that were newly found to have changed."""
-    seen = {tool["name"]: audit.digest(tool) for tool in tools}
-    rows = await pool.fetch(_SEE, server, list(seen), list(seen.values()))
+    found: dict[str, list[str]] = {}
+    for tool in tools:
+        found.setdefault(tool["name"], []).append(audit.digest(tool))
+    names = sorted(found)  # one lock order, so parallel listings cannot deadlock
+    # A name listed twice hashes to something new, so a second definition cannot hide behind the pinned one.
+    hashes = [found[name][0] if len(found[name]) == 1 else audit.digest(sorted(found[name])) for name in names]
+    rows = await pool.fetch(_SEE, server, names, hashes)
     return [row["tool"] for row in rows if row["changed"]]
 
 
