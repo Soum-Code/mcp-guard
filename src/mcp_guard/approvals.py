@@ -1,0 +1,79 @@
+"""Human approvals bound to one exact call and usable once.
+
+The digest covers agent, server, tool, arguments and policy. A retry is matched by recomputing it, so the
+client never supplies an approval ID that could be swapped or forged.
+"""
+
+import uuid
+from typing import Any
+
+import asyncpg
+
+from . import audit
+
+_REQUEST = """
+INSERT INTO approvals(id, digest, agent, server, tool, arguments, expires_at)
+VALUES($1, $2, $3, $4, $5, $6, now() + make_interval(secs => $7))
+ON CONFLICT (digest) WHERE status <> 'consumed' DO UPDATE
+SET id = EXCLUDED.id, status = 'pending', created_at = now(), expires_at = EXCLUDED.expires_at
+WHERE approvals.expires_at <= now()
+RETURNING id
+"""
+
+
+def call_digest(agent: str, server: str, tool: str, arguments: dict[str, Any], policy_sha256: str) -> str:
+    return audit.digest([agent, server, tool, arguments, policy_sha256])
+
+
+async def request(
+    pool: asyncpg.Pool, digest: str, agent: str, server: str, tool: str, arguments: dict[str, Any], ttl: int
+) -> None:
+    """Open an approval for this call unless a live one exists."""
+    args = audit.canonical(arguments)
+    await pool.fetchval(_REQUEST, uuid.uuid4(), digest, agent, server, tool, args, ttl)
+
+
+async def status(pool: asyncpg.Pool, digest: str) -> tuple[str, str]:
+    """Return (approval ID, pending | approved | denied | expired) for the open approval of this call."""
+    row = await pool.fetchrow(
+        """SELECT id, CASE WHEN expires_at <= now() THEN 'expired' ELSE status END AS status
+           FROM approvals WHERE digest = $1 AND status <> 'consumed'""",
+        digest,
+    )
+    return (str(row["id"]), row["status"]) if row else ("", "expired")
+
+
+async def consume(pool: asyncpg.Pool, digest: str) -> bool:
+    """Spend the approval. Only one of any number of concurrent callers gets True."""
+    return bool(
+        await pool.fetchval(
+            """UPDATE approvals SET status = 'consumed'
+               WHERE digest = $1 AND status = 'approved' AND expires_at > now() RETURNING true""",
+            digest,
+        )
+    )
+
+
+async def pending(pool: asyncpg.Pool) -> list[asyncpg.Record]:
+    return await pool.fetch(
+        """SELECT id, agent, server, tool, arguments, created_at, expires_at FROM approvals
+           WHERE status = 'pending' AND expires_at > now() ORDER BY created_at LIMIT 200"""
+    )
+
+
+async def decide(pool: asyncpg.Pool, audit_key: str, approval_id: uuid.UUID, approve: bool) -> bool:
+    """Record a person's decision and its audit row together. False if it is no longer pending."""
+    verdict = "approved" if approve else "denied"
+    async with pool.acquire() as conn, conn.transaction():
+        row = await conn.fetchrow(
+            """UPDATE approvals SET status = $2
+               WHERE id = $1 AND status = 'pending' AND expires_at > now()
+               RETURNING agent, server, tool, digest""",
+            approval_id,
+            verdict,
+        )
+        if row is None:
+            return False
+        event = {"event": "approval", "decision": verdict, "approval_id": str(approval_id), **dict(row)}
+        await audit.append(conn, audit_key, [event])
+    return True

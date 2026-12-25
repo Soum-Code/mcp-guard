@@ -1,0 +1,8 @@
+*
+!pyproject.toml
+!src
+!config
+!tests
+!scripts/bench.py
+**/__pycache__
+**/*.egg-info

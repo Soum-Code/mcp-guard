@@ -1,0 +1,61 @@
+# MCP-Guard policy. Anything not matched by a rule is denied.
+#
+# Rules for one server + tool are tried top to bottom. `when` is a JSON Schema for the arguments; the first
+# rule whose schema matches decides the call. End patterns with \Z, because $ also matches before a final
+# newline. Restart the proxy and admin services after editing this file.
+version: 1
+
+servers:
+  demo:
+    url: http://mock-mcp:9000/mcp
+    auth:
+      env: DEMO_UPSTREAM_KEY   # read by the proxy only, never sent to the client
+      header: Authorization
+      prefix: "Bearer "
+
+agents:
+  reader:
+    scopes: ["demo:read"]
+    max_ttl_minutes: 60
+  operator:
+    scopes: ["demo:read", "demo:write", "demo:delete", "demo:pay"]
+    max_ttl_minutes: 60
+
+rules:
+  - {server: demo, tool: read_note, scope: "demo:read", action: allow}
+
+  - server: demo
+    tool: write_note
+    scope: "demo:write"
+    action: allow
+    when:
+      type: object
+      properties:
+        name: {type: string, pattern: '^[a-z0-9-]{1,40}\Z'}
+        text: {type: string, maxLength: 2000}
+      required: [name, text]
+      additionalProperties: false
+
+  - server: demo
+    tool: delete_note
+    scope: "demo:delete"
+    action: approve
+    when:
+      type: object
+      properties:
+        name: {type: string, pattern: '^[a-z0-9-]{1,40}\Z'}
+      required: [name]
+      additionalProperties: false
+
+  # Payments up to 1000 need a person; anything else falls through to deny.
+  - server: demo
+    tool: transfer_funds
+    scope: "demo:pay"
+    action: approve
+    when:
+      type: object
+      properties:
+        to: {type: string, pattern: '^[a-z0-9-]{1,40}\Z'}
+        amount: {type: integer, minimum: 1, maximum: 1000}
+      required: [to, amount]
+      additionalProperties: false

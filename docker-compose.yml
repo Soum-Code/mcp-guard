@@ -1,0 +1,111 @@
+name: mcp-guard
+
+# Networks are the enforcement boundary:
+#   edge      published on 127.0.0.1 only
+#   data      PostgreSQL and Redis; the MCP server is not on it
+#   upstream  the MCP server; reachable only through the proxy
+networks:
+  edge:
+  data: {internal: true}
+  upstream: {internal: true}
+
+volumes:
+  pgdata:
+
+x-app-env: &app-env
+  GUARD_DATABASE_URL: postgresql://guard_app:${GUARD_DB_PASSWORD:?run scripts/start.ps1 first}@postgres:5432/guard
+  GUARD_REDIS_URL: redis://redis:6379/0
+  GUARD_JWT_SECRET: ${GUARD_JWT_SECRET:?run scripts/start.ps1 first}
+  GUARD_AUDIT_KEY: ${GUARD_AUDIT_KEY:?run scripts/start.ps1 first}
+
+x-healthcheck: &healthcheck
+  interval: 3s
+  timeout: 3s
+  retries: 20
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/start.ps1 first}
+      GUARD_DB_PASSWORD: ${GUARD_DB_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - ./db/schema.sql:/schema.sql:ro
+    networks: [data]
+    healthcheck:
+      <<: *healthcheck
+      # TCP, because the socket already answers while the first-run scripts are still going.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "guard"]
+
+  redis:
+    image: redis:7-alpine
+    # Live tokens only. Nothing is saved on purpose: a restart ends every token.
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    networks: [data]
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "redis-cli", "ping"]
+
+  mock-mcp:
+    build: {context: ., target: runtime}
+    image: mcp-guard
+    command: ["uvicorn", "--factory", "mcp_guard.mock_server:create_app", "--host", "0.0.0.0", "--port", "9000", "--no-access-log"]
+    environment:
+      DEMO_UPSTREAM_KEY: ${DEMO_UPSTREAM_KEY:?run scripts/start.ps1 first}
+    networks: [upstream]
+
+  proxy:
+    image: mcp-guard
+    build: {context: ., target: runtime}
+    environment:
+      <<: *app-env
+      DEMO_UPSTREAM_KEY: ${DEMO_UPSTREAM_KEY}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    volumes:
+      - ./config:/app/config:ro
+    ports: ["127.0.0.1:8080:8080"]
+    networks: [edge, data, upstream]
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    healthcheck: &http-health
+      <<: *healthcheck
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz')"]
+
+  admin:
+    image: mcp-guard
+    build: {context: ., target: runtime}
+    command: ["uvicorn", "--factory", "mcp_guard.admin:create_app", "--host", "0.0.0.0", "--port", "8080", "--no-access-log"]
+    environment:
+      <<: *app-env
+      GUARD_ADMIN_PASSWORD: ${GUARD_ADMIN_PASSWORD:?run scripts/start.ps1 first}
+    volumes:
+      - ./config:/app/config:ro
+    ports: ["127.0.0.1:8081:8080"]
+    networks: [edge, data]
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    healthcheck: *http-health
+
+  # Started only by `docker compose run --rm tests`.
+  tests:
+    profiles: [test]
+    build: {context: ., target: test}
+    image: mcp-guard-tests
+    environment:
+      <<: *app-env
+      GUARD_ADMIN_PASSWORD: ${GUARD_ADMIN_PASSWORD}
+      GUARD_TEST_DATABASE_URL: postgresql://guard_app:${GUARD_DB_PASSWORD}@postgres:5432/guard_test
+      GUARD_TEST_OWNER_URL: postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/guard_test
+      GUARD_TEST_REDIS_URL: redis://redis:6379/15
+      GUARD_LIVE_PROXY: http://proxy:8080
+      GUARD_LIVE_ADMIN: http://admin:8080
+      GUARD_LIVE_UPSTREAM: http://mock-mcp:9000/mcp
+      DEMO_UPSTREAM_KEY: ${DEMO_UPSTREAM_KEY}
+    networks: [edge, data, upstream]
+    depends_on:
+      proxy: {condition: service_healthy}
+      admin: {condition: service_healthy}
