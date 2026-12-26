@@ -82,6 +82,8 @@ An agent can have 20 calls waiting at most; more are refused, so it cannot bury 
 One approval covers one agent, server, tool, exact arguments and policy version. It works once, within 10 minutes. It is
 spent before the call is forwarded, so if the server then fails, the outcome is unknown and a new approval is needed.
 
+Microsoft's Playwright MCP server 0.0.88 was tested behind the proxy with the official MCP client (protocol 2025-11-25).
+
 ## Changed tools
 
 The proxy remembers each tool's definition the first time it is listed. If the server later changes it, the tool is
