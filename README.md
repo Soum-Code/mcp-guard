@@ -41,7 +41,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\token.ps1 operator
 
 Point the client at `http://127.0.0.1:8080/mcp/demo` with the header `Authorization: Bearer <token>`.
 
-Google Antigravity 1.6.4 (CLI) was tested end to end, with protocol 2026-07-28. For it, `-Antigravity` writes the entry to `.agents\mcp_config.json` in the workspace you name. Its
+The Google Antigravity app and its CLI (1.6.4) were tested end to end, including an approved call. For it, `-Antigravity` writes the entry to `.agents\mcp_config.json` in the workspace you name. Its
 headers are fixed text, so run this again when the token expires:
 
 ```powershell
