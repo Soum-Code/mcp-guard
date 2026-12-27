@@ -18,6 +18,7 @@ class Settings(BaseModel):
     approval_wait_seconds: float = Field(default=20, ge=0, le=60)
     approval_ttl_seconds: int = Field(default=600, ge=1, le=86400)
     approval_max_pending: int = Field(default=20, ge=1)
+    agent_max_active: int = Field(default=50, ge=1)
     upstream_timeout_seconds: float = Field(default=60, gt=0)
 
     @classmethod

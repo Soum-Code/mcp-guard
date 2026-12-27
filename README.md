@@ -64,12 +64,14 @@ docker compose restart proxy admin
 
 - Anything no rule matches is denied. The policy has to parse completely or the proxy does not start.
 - Rules for a tool are tried in order. `when` is a JSON Schema for the arguments, and the first match decides.
+  Misspelled keywords, `format` and `$ref` stop startup, because they would not restrict anything.
 - `action` is `allow`, `approve` (a person decides) or `deny`.
 - The server's own `readOnlyHint` and `destructiveHint` are ignored, because the server could lie.
-- Changing the file changes its hash, which cancels every open approval.
+- Restarting the proxy cancels every open approval.
 
 To add a server, list it under `servers`, pass its key to the `proxy` service in `docker-compose.yml`, and attach the
-server to the `upstream` network only. **If a client can reach the server directly, the proxy protects nothing.**
+server to the `upstream` network only. Then run `scripts\start.ps1` again: `restart` does not pick up changes to
+`docker-compose.yml` or `.env`. **If a client can reach the server directly, the proxy protects nothing.**
 
 ## Approvals
 
@@ -77,7 +79,8 @@ A call that needs approval is held for up to 20 seconds, then answered with "inp
 "waiting" tool error (older protocols). Decide at <http://127.0.0.1:8081> with user `admin` and `GUARD_ADMIN_PASSWORD`
 from `.env`. The client gets the result by repeating the identical call.
 
-An agent can have 20 calls waiting at most; more are refused, so it cannot bury the approver.
+An agent can have 20 calls waiting at most; more are refused, so it cannot bury the approver. Arguments longer than
+64 KB when laid out for reading are refused too. An agent can have 50 requests of any kind in progress at once.
 
 One approval covers one agent, server, tool, exact arguments and policy version. It works once, within 10 minutes. It is
 spent before the call is forwarded, so if the server then fails, the outcome is unknown and a new approval is needed.
@@ -111,10 +114,11 @@ docker compose exec admin mcp-guard verify-audit
 
 This is **tamper-evident, not immutable**. Someone with both the database and `GUARD_AUDIT_KEY` can rebuild the chain.
 Removing the newest rows only shows if you know a later hash. The proxy also puts each hash in its traces, so keep those
-elsewhere and pass one with `--expect HASH`. Traces can be dropped under load; the audit rows cannot.
+elsewhere and pass one with `--expect HASH`. Traces can be dropped under load. A decision row cannot, but the row saying how
+a call ended is lost if PostgreSQL fails while the call runs.
 
 Traces are OpenTelemetry spans, printed as JSON by `docker compose logs proxy`. Set `OTEL_EXPORTER_OTLP_ENDPOINT` in
-`.env` to send them to a collector instead.
+`.env` to send them to a collector instead, then run `scripts\start.ps1` again.
 
 ## Limits
 

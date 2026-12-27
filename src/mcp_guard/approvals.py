@@ -4,6 +4,7 @@ The digest covers agent, server, tool, arguments and policy. A retry is matched 
 client never supplies an approval ID that could be swapped or forged.
 """
 
+import json
 import uuid
 from typing import Any
 
@@ -11,6 +12,7 @@ import asyncpg
 
 from . import audit
 
+MAX_SHOWN = 64 * 1024
 _REQUEST = """
 INSERT INTO approvals(id, digest, agent, server, tool, arguments, expires_at)
 VALUES($1, $2, $3, $4, $5, $6, now() + make_interval(secs => $7))
@@ -22,6 +24,20 @@ WHERE approvals.expires_at <= now()
 
 def call_digest(agent: str, server: str, tool: str, arguments: dict[str, Any], policy_sha256: str) -> str:
     return audit.digest([agent, server, tool, arguments, policy_sha256])
+
+
+def reviewable(arguments: dict[str, Any]) -> bool:
+    """Whether the approver's page can show the arguments in full. Indenting can turn 1 MB of nesting into 1 GB."""
+    size = 0
+    for part in json.JSONEncoder(indent=2).iterencode(arguments):
+        size += len(part)
+        if size > MAX_SHOWN:
+            return False
+    return True
+
+
+async def cancel_open(pool: asyncpg.Pool) -> None:
+    await pool.execute("UPDATE approvals SET expires_at = now(), arguments = '' WHERE status <> 'consumed' AND expires_at > now()")
 
 
 async def request(
@@ -43,7 +59,10 @@ async def request(
 
 
 async def status(pool: asyncpg.Pool, digest: str) -> tuple[str, str]:
-    """Return (approval ID, pending | approved | denied | expired) for the open approval of this call."""
+    """Return (approval ID, pending | approved | denied | expired) for the open approval of this call.
+
+    The ID is empty if an identical call has just used it.
+    """
     row = await pool.fetchrow(
         """SELECT id, CASE WHEN expires_at <= now() THEN 'expired' ELSE status END AS status
            FROM approvals WHERE digest = $1 AND status <> 'consumed'""",

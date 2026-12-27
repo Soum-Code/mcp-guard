@@ -5,6 +5,7 @@ import os
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, ConsoleSpanExporter
+from opentelemetry.sdk.trace.sampling import ALWAYS_ON
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
 propagator = TraceContextTextMapPropagator()
@@ -18,6 +19,7 @@ def tracer_provider() -> TracerProvider:
         exporter = OTLPSpanExporter()
     else:
         exporter = ConsoleSpanExporter(formatter=lambda span: span.to_json(indent=None) + "\n")
-    provider = TracerProvider(resource=Resource.create({"service.name": "mcp-guard"}))
+    # ALWAYS_ON, because by default a client could switch its own traces off with a traceparent header.
+    provider = TracerProvider(sampler=ALWAYS_ON, resource=Resource.create({"service.name": "mcp-guard"}))
     provider.add_span_processor(BatchSpanProcessor(exporter))
     return provider

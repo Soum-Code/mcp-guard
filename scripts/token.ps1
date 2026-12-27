@@ -18,7 +18,7 @@ if ($LASTEXITCODE -ne 0) { throw 'No token was issued.' }
 if (-not $Antigravity) { return $token }
 
 $file = Join-Path $Workspace '.agents\mcp_config.json'
-$config = if (Test-Path $file) { Get-Content $file -Raw | ConvertFrom-Json } else { [pscustomobject]@{} }
+$config = if (Test-Path $file) { Get-Content $file -Raw -Encoding UTF8 | ConvertFrom-Json } else { [pscustomobject]@{} }
 if (-not $config.PSObject.Properties['mcpServers']) {
     $config | Add-Member mcpServers ([pscustomobject]@{})
 }

@@ -6,7 +6,8 @@ import httpx
 import pytest
 from conftest import message
 
-from mcp_guard import admin, approvals
+from mcp_guard import admin, approvals, proxy
+from mcp_guard.policy import Policy
 
 pytestmark = pytest.mark.anyio
 ERAS = pytest.mark.parametrize("modern", [True, False], ids=["2026-07-28", "2025-11-25"])
@@ -195,6 +196,41 @@ def _open_policy(guard):
     """The shipped policy would refuse such a name before anyone saw it."""
     from conftest import POLICY_TEXT
 
-    from mcp_guard.policy import Policy
-
     return Policy(POLICY_TEXT.replace("'^[a-z0-9-]{1,40}\\Z'", "'.*'"))
+
+
+async def test_second_identical_call_is_told_the_approval_was_used(guard):
+    guard.app.state.guard.settings = guard.settings.model_copy(update={"approval_wait_seconds": 10})
+    token = await guard.token()
+    calls = [asyncio.create_task(guard.call(token, "transfer_funds", PAY)) for _ in range(2)]
+    while guard.app.state.guard.active["operator"] < 2 or not await approvals.pending(guard.pool):
+        await asyncio.sleep(0.05)
+    await asyncio.sleep(0.2)
+    await approve(guard)
+    texts = [(await call).text for call in calls]
+    assert sorted("already used this approval" in text for text in texts) == [False, True]
+    assert guard.calls == [("transfer_funds", PAY)]
+
+
+async def test_arguments_nobody_could_read_are_refused(guard):
+    from conftest import POLICY_TEXT
+
+    rule = 'tool: read_note, scope: "demo:read", action: '
+    guard.app.state.guard.policy = Policy(POLICY_TEXT.replace(rule + "allow", rule + "approve"))
+    nested = list(range(2000))
+    for _ in range(300):
+        nested = [nested]
+    response = await guard.call(await guard.token(), "read_note", {"name": nested})
+    assert "too long for a person" in response.text
+    assert await approvals.pending(guard.pool) == [] and guard.calls == []
+
+
+async def test_restart_cancels_open_approvals(guard):
+    token = await guard.token()
+    await guard.call(token, "transfer_funds", PAY)
+    await approve(guard)
+    app = proxy.create_app(guard.settings, guard.app.state.guard.policy)
+    async with app.router.lifespan_context(app):
+        pass
+    assert waiting(await guard.call(token, "transfer_funds", PAY))
+    assert guard.calls == []

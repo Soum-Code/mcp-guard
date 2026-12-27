@@ -58,6 +58,7 @@ async def test_official_sdk_server(guard, modern):
         JSONResponse({"jsonrpc": "2.0", "id": 999, "result": {}}),
         JSONResponse([]),
         Response("secret stack trace", 500),
+        JSONResponse({"error": "wrong key"}, 401),
         JSONResponse({"jsonrpc": "2.0", "id": 1, "result": {"resultType": "input_required", "requestState": "x"}}),
         JSONResponse({"jsonrpc": "2.0", "id": 1, "result": {}}, headers={"Mcp-Session-Id": UPSTREAM_KEY}),
         Response("data: {}\n\n", media_type="text/event-stream"),
@@ -166,8 +167,11 @@ async def test_leaving_client_stops_the_call(guard):
         headers["Authorization"] = f"Bearer {await guard.token()}"
         async with http.stream("POST", f"{proxy_url}/mcp/demo", json=body, headers=headers):
             await started.wait()
+            assert guard.app.state.guard.active["operator"] == 1
         async with asyncio.timeout(5):
             await stopped.wait()
+            while guard.app.state.guard.active["operator"]:
+                await asyncio.sleep(0.01)
     assert [record["outcome"] for record in await guard.records("outcome")] == ["unknown"]
 
 

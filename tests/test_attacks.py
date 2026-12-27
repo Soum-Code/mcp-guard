@@ -8,7 +8,7 @@ import jwt
 import pytest
 from conftest import UPSTREAM_KEY, message
 
-from mcp_guard import proxy
+from mcp_guard import proxy, telemetry
 from mcp_guard.identity import AUDIENCE, ISSUER
 from mcp_guard.rpc import MODERN
 
@@ -415,3 +415,26 @@ async def test_health_reports_a_lost_dependency(guard, monkeypatch):
     monkeypatch.setattr(proxy, "HEALTH_SECONDS", 0.1)
     monkeypatch.setattr(type(guard.pool), "fetchval", hang)
     assert (await guard.client.get("/healthz")).status_code == 503
+
+
+async def test_one_agent_cannot_hold_every_slot(guard):
+    settings = guard.settings.model_copy(update={"approval_wait_seconds": 1, "agent_max_active": 1})
+    guard.app.state.guard.settings = settings
+    token = await guard.token()
+    held = asyncio.create_task(guard.call(token, "delete_note", {"name": "a"}))
+    while not guard.app.state.guard.active["operator"]:
+        await asyncio.sleep(0.01)
+    assert (await guard.call(token, "read_note", {"name": "welcome"})).status_code == 429
+    assert guard.calls == []
+    assert (await guard.records("decision"))[-1]["reason"] == "too many requests at once"
+    assert (await guard.call(await guard.token("reader"), "read_note", {"name": "welcome"})).status_code == 200
+    await held
+    assert (await guard.call(token, "read_note", {"name": "welcome"})).status_code == 200
+
+
+def test_client_cannot_switch_tracing_off():
+    provider = telemetry.tracer_provider()
+    context = telemetry.propagator.extract({"traceparent": f"00-{'a' * 32}-{'b' * 16}-00"})
+    span = provider.get_tracer("t").start_span("x", context=context)
+    assert span.is_recording()
+    provider.shutdown()

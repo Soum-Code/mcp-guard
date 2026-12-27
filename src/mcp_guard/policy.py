@@ -12,6 +12,11 @@ from typing import Any, Literal
 import yaml
 from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from referencing.jsonschema import DRAFT202012
+
+# What `when` may contain. The validator ignores a misspelled keyword, and `format`, which would widen the rule.
+_KEYWORDS = Draft202012Validator.VALIDATORS.keys() - {"format", "$ref", "$dynamicRef"}
+_KEYWORDS |= {"then", "else", "minContains", "maxContains", "title", "description", "$comment"}
 
 
 class _Strict(BaseModel):
@@ -46,7 +51,16 @@ class Rule(_Strict):
     def _valid_schema(cls, schema: dict[str, Any] | None) -> dict[str, Any] | None:
         if schema is not None:
             Draft202012Validator.check_schema(schema)
+            _check_keywords(schema)
         return schema
+
+
+def _check_keywords(schema: Any) -> None:
+    if isinstance(schema, dict):
+        if unknown := schema.keys() - _KEYWORDS:
+            raise ValueError(f"unsupported keywords in `when`: {sorted(unknown)}")
+        for part in DRAFT202012.subresources_of(schema):
+            _check_keywords(part)
 
 
 class PolicyFile(_Strict):

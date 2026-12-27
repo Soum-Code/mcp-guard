@@ -33,6 +33,11 @@ def test_missing_scope_denies():
         ("server: demo, tool: read_note", "server: other, tool: read_note"),
         ("version: 1", "version: 1\nversion: 1"),
         ("type: integer", "type: intger"),
+        ("additionalProperties: false", "additionalPropertys: false"),
+        ("type: integer, minimum: 1", "type: integer, minimun: 1"),
+        ("type: integer", "format: uri"),
+        ("type: integer", '$ref: "#/missing"'),
+        ("[a-z0-9-]{1,40}", "[a-z0-9-{1,40}"),
         ("max_ttl_minutes", "max_ttl_minute"),
     ],
 )

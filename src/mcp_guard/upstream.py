@@ -65,6 +65,8 @@ class Upstream:
             ) as response:
                 if 300 <= response.status < 400:
                     raise UpstreamError("unexpected redirect")
+                if response.status in (401, 403):  # passed on, it would look like a problem with the agent's token
+                    raise UpstreamError(f"the server refused the upstream key ({response.status})")
                 reply = None if message.id is None else await self._read(response, message, on_progress)
                 session_id = response.headers.get("mcp-session-id")
                 if session_id and self._secret and self._secret in session_id:

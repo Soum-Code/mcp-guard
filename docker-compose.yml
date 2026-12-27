@@ -25,6 +25,7 @@ x-healthcheck: &healthcheck
 
 services:
   postgres:
+    restart: unless-stopped
     image: postgres:16-alpine
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/start.ps1 first}
@@ -40,6 +41,7 @@ services:
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "guard"]
 
   redis:
+    restart: unless-stopped
     image: redis:7-alpine
     # Live tokens only. Nothing is saved on purpose: a restart ends every token.
     command: ["redis-server", "--save", "", "--appendonly", "no"]
@@ -49,6 +51,7 @@ services:
       test: ["CMD", "redis-cli", "ping"]
 
   mock-mcp:
+    restart: unless-stopped
     build: {context: ., target: runtime}
     image: mcp-guard
     command: ["uvicorn", "--factory", "mcp_guard.mock_server:create_app", "--host", "0.0.0.0", "--port", "9000", "--no-access-log"]
@@ -57,6 +60,7 @@ services:
     networks: [upstream]
 
   proxy:
+    restart: unless-stopped
     image: mcp-guard
     build: {context: ., target: runtime}
     environment:
@@ -75,6 +79,7 @@ services:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz')"]
 
   admin:
+    restart: unless-stopped
     image: mcp-guard
     build: {context: ., target: runtime}
     command: ["uvicorn", "--factory", "mcp_guard.admin:create_app", "--host", "0.0.0.0", "--port", "8080", "--no-access-log"]
