@@ -134,8 +134,9 @@ Traces are OpenTelemetry spans, printed as JSON by `docker compose logs proxy`. 
 - Only the protocol's own `_meta` fields and trace context are passed on with a tool call. Other metadata is dropped,
   because neither the policy nor the approver sees it.
 - A tool call may take 60 seconds. If the client asked for progress messages, only 60 seconds of silence ends it.
-- The proxy is one process. On a Ryzen 7 8840HS it added 5 to 6 ms at p95 with one client, and 15 to 20 ms with ten clients
-  calling without pause. Do not add uvicorn workers: the list of changed tools is kept in memory per process.
+- The proxy is one process. On a Ryzen 7 8840HS it added 5 to 8 ms at p95 with one client, and 15 to 20 ms with ten clients
+  calling without pause. That is on an idle PC, and close enough to the 8 ms limit that `-Bench` sometimes fails; on a
+  busy PC it does. About 2 ms is the wait for the decision to reach the disk. Do not add uvicorn workers: the list of changed tools is kept in memory per process.
 - Local use is plain HTTP on 127.0.0.1. Put TLS in front before exposing it to a network.
 - Restarting Redis ends every token. This is deliberate.
 
